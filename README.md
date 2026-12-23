@@ -21,8 +21,7 @@ Listing mailboxes, placing holds, exporting mail and searching message trace wor
 ## Download and install
 
 - **Windows installer:** download it from the [Rubix Forensics page](https://www.rubixtechnology.com/forensics). Rubix Forensics is a free download for Windows.
-- **GitHub Releases:** <!-- Placeholder: link to the GitHub Releases page and list the release files and checksums once the first release is published -->
-- **Requirements:** Windows. <!-- Placeholder: confirm supported Windows versions and any .NET or runtime requirement from the exported source -->
+- **Source:** the full source is in this repository, under the MIT License.
 
 ### Build from source
 

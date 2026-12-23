@@ -1,0 +1,69 @@
+{
+  "name": "rubix-purview-log-viewer",
+  "productName": "Rubix Forensics",
+  "version": "1.0.4",
+  "description": "Rubix Forensics reads Microsoft Purview audit logs, and from a tenant lists mailboxes, sets litigation hold, places an eDiscovery hold, exports EML or PST, and searches message trace.",
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node test/run-tests.js",
+    "dist": "node scripts/gen-telemetry-config.js --release && electron-builder --win --publish never",
+    "dist:dev": "node scripts/gen-telemetry-config.js && electron-builder --win --publish never"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  },
+  "author": "Rubix",
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^32.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "io.cloud-watch.purview-log-viewer",
+    "productName": "Rubix Forensics",
+    "copyright": "Copyright © Rubix",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "telemetry/**/*",
+      "package.json"
+    ],
+    "asar": true,
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://hub.rubixtechnology.com/api/updates/purviewlogviewer/stable/",
+        "channel": "latest"
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "signtoolOptions": {
+        "sign": "./scripts/win-sign.js",
+        "signingHashAlgorithms": [
+          "sha256"
+        ],
+        "publisherName": [
+          "CN=Rubix Technology, O=Rubix Technology, L=Byron Center, S=Michigan, C=US"
+        ]
+      }
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false,
+      "shortcutName": "Rubix Forensics",
+      "uninstallDisplayName": "Rubix Forensics",
+      "artifactName": "Rubix-Forensics-${version}-setup.${ext}"
+    },
+    "portable": {
+      "artifactName": "Rubix-Forensics-${version}-portable.${ext}"
+    }
+  }
+}

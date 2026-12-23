@@ -1,0 +1,669 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self';" />
+  <title>Rubix Forensics</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Drop target / empty state -->
+  <section id="welcome" class="welcome">
+    <div class="welcome-card">
+      <h1>Rubix Forensics</h1>
+      <p>Open a Microsoft Purview / Microsoft 365 unified audit log CSV export. The
+         <code>AuditData</code> JSON is flattened into filterable columns. Tenant tools
+         list mailboxes, set litigation hold, place a Purview eDiscovery hold, export EML or PST, and search message trace.</p>
+      <div class="welcome-actions">
+        <button id="welcome-open" class="btn btn-primary">Open CSV…</button>
+        <button id="welcome-tenant" class="btn">Tenant tools…</button>
+      </div>
+      <p class="hint">or drag a .csv file anywhere onto this window</p>
+      <p class="hint"><button id="welcome-ai" class="btn btn-sm">Open WebUI settings</button></p>
+      <p id="welcome-error" class="error" hidden></p>
+    </div>
+  </section>
+
+  <!-- Main application -->
+  <div id="app" class="app" hidden>
+    <header class="toolbar">
+      <div class="toolbar-file">
+        <button id="open-btn" class="btn" title="Open a different CSV (Ctrl+O)">Open</button>
+        <button id="tenant-open" class="btn" title="Mailboxes, holds, export, and message trace">Tenant</button>
+        <div class="file-meta">
+          <span id="file-name" class="file-name"></span>
+          <span id="file-stats" class="file-stats"></span>
+        </div>
+      </div>
+
+      <div class="toolbar-search">
+        <input id="search" type="search" placeholder="Search all fields…  (Ctrl+F)" autocomplete="off" spellcheck="false" />
+        <label class="check" title="Match whole words only, case sensitive off"><input id="search-regex" type="checkbox" /> regex</label>
+      </div>
+
+      <div class="toolbar-actions">
+        <label class="check" title="Show timestamps in this machine's local time"><input id="tz-local" type="checkbox" /> local time</label>
+        <button id="detections-btn" class="btn" title="Suspicious mailbox rules and session anomalies (Ctrl+D)">
+          Detections <span id="detections-badge" class="sev-badge" hidden></span>
+        </button>
+        <button id="ask-btn" class="btn" title="Search or summarize the filtered rows with Open WebUI (Ctrl+Shift+A)">Ask</button>
+        <button id="columns-btn" class="btn" title="Choose visible columns">Columns</button>
+        <button id="clear-btn" class="btn" title="Clear all filters (Ctrl+Shift+X)">Clear filters</button>
+        <button id="export-btn" class="btn btn-primary" title="Export the filtered rows (Ctrl+E)">Export CSV</button>
+      </div>
+    </header>
+
+    <div class="body">
+      <!-- Facet filters -->
+      <aside id="sidebar" class="sidebar">
+        <div class="sidebar-section">
+          <h2>Time range (UTC)</h2>
+          <label class="field"><span>From</span><input id="time-from" type="datetime-local" step="1" /></label>
+          <label class="field"><span>To</span><input id="time-to" type="datetime-local" step="1" /></label>
+          <div class="row-btns">
+            <button class="btn btn-sm" data-range="all">All</button>
+            <button class="btn btn-sm" data-range="24">Last 24h</button>
+            <button class="btn btn-sm" data-range="168">Last 7d</button>
+          </div>
+        </div>
+        <div id="facets"></div>
+      </aside>
+
+      <!-- Results -->
+      <main class="results">
+        <div class="results-bar">
+          <span id="result-count" class="result-count"></span>
+          <span id="active-filters" class="active-filters"></span>
+        </div>
+        <div id="table-wrap" class="table-wrap">
+          <div id="header-row" class="header-row"></div>
+          <div id="scroller" class="scroller">
+            <div id="spacer" class="spacer"></div>
+            <div id="rows" class="rows"></div>
+          </div>
+          <div id="empty-msg" class="empty-msg" hidden>No records match the current filters.</div>
+        </div>
+      </main>
+
+      <!-- Record detail -->
+      <aside id="detail" class="detail" hidden>
+        <div class="detail-head">
+          <h2>Record detail</h2>
+          <div>
+            <button id="detail-copy" class="btn btn-sm" title="Copy the raw AuditData JSON">Copy JSON</button>
+            <button id="detail-close" class="btn btn-sm" title="Close">✕</button>
+          </div>
+        </div>
+        <div class="detail-tabs">
+          <button class="tab active" data-tab="fields">Fields</button>
+          <button class="tab" data-tab="json">Raw JSON</button>
+        </div>
+        <div id="detail-fields" class="detail-body"></div>
+        <pre id="detail-json" class="detail-body json" hidden></pre>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Column chooser -->
+  <div id="columns-modal" class="modal" hidden>
+    <div class="modal-card">
+      <h2>Visible columns</h2>
+      <div class="modal-actions-top">
+        <button class="btn btn-sm" data-cols="default">Defaults</button>
+        <button class="btn btn-sm" data-cols="all">All</button>
+        <button class="btn btn-sm" data-cols="none">None</button>
+        <button class="btn btn-sm" data-cols="populated">Only populated</button>
+      </div>
+      <div id="columns-list" class="checklist"></div>
+      <div class="modal-actions">
+        <button id="columns-done" class="btn btn-primary">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Export dialog -->
+  <div id="export-modal" class="modal" hidden>
+    <div class="modal-card">
+      <h2>Export CSV</h2>
+      <div class="field-row">
+        <label class="radio"><input type="radio" name="export-scope" value="filtered" checked /> <span id="scope-filtered">Filtered rows</span></label>
+        <label class="radio"><input type="radio" name="export-scope" value="all" /> <span id="scope-all">All rows</span></label>
+      </div>
+      <div class="field-row">
+        <label class="radio"><input type="radio" name="export-time" value="utc" checked /> UTC timestamps</label>
+        <label class="radio"><input type="radio" name="export-time" value="local" /> Local timestamps</label>
+      </div>
+      <h3>Columns</h3>
+      <div class="modal-actions-top">
+        <button class="btn btn-sm" data-export-cols="minimal">Minimal</button>
+        <button class="btn btn-sm" data-export-cols="visible">Match view</button>
+        <button class="btn btn-sm" data-export-cols="all">All</button>
+        <button class="btn btn-sm" data-export-cols="none">None</button>
+      </div>
+      <div id="export-columns" class="checklist"></div>
+      <p id="export-status" class="export-status"></p>
+      <div class="modal-actions">
+        <button id="export-cancel" class="btn">Cancel</button>
+        <button id="export-go" class="btn btn-primary">Export…</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Detections -->
+  <div id="detections-modal" class="modal" hidden>
+    <div class="modal-card modal-wide">
+      <div class="detect-head">
+        <h2>Detections</h2>
+        <div class="detect-actions">
+          <button id="geo-btn" class="btn btn-sm" title="Load IP coordinates so travel can be measured">Load IP geolocation…</button>
+          <button id="ips-btn" class="btn btn-sm" title="Export the client IP list to enrich elsewhere">Export IP list…</button>
+          <button id="findings-btn" class="btn btn-sm">Export findings…</button>
+          <button id="detections-close" class="btn btn-sm">✕</button>
+        </div>
+      </div>
+      <p id="geo-status" class="geo-status"></p>
+      <div id="detect-filters" class="detect-filters"></div>
+      <div id="detections-list" class="detect-list"></div>
+      <p id="detect-footnote" class="detect-footnote"></p>
+    </div>
+  </div>
+
+  <!-- Open WebUI settings -->
+  <div id="ai-settings-modal" class="modal" hidden>
+    <div class="modal-card">
+      <h2>Open WebUI</h2>
+      <p class="hint">Questions send the rows that match the current filters to this server. The log is not sent anywhere else. Use the address of your Open WebUI, the API key from its account page, and the model id shown there.</p>
+      <label class="ai-field">Address
+        <input id="ai-url" type="url" placeholder="https://chat.example.com" autocomplete="off" spellcheck="false" />
+      </label>
+      <label class="ai-field">API key
+        <input id="ai-key" type="password" autocomplete="new-password" spellcheck="false" />
+      </label>
+      <label class="check" id="ai-clear-wrap" hidden><input id="ai-clear" type="checkbox" /> Remove the saved API key</label>
+      <label class="ai-field">Model
+        <input id="ai-model" type="text" placeholder="the model id shown in Open WebUI" autocomplete="off" spellcheck="false" />
+      </label>
+      <p id="ai-settings-status" class="export-status"></p>
+      <div class="modal-actions">
+        <button id="ai-test" class="btn">Check connection</button>
+        <button id="ai-settings-cancel" class="btn">Cancel</button>
+        <button id="ai-settings-save" class="btn btn-primary">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Ask the filtered rows -->
+  <div id="ask-modal" class="modal" hidden>
+    <div class="modal-card modal-ask">
+      <h2>Ask Open WebUI</h2>
+      <p class="hint">The question is answered from the rows that match the current filters. Words in the question are used to pick those rows first. Leave the question empty to summarize them.</p>
+      <p id="ask-config" class="hint"></p>
+      <label class="ai-field">Question
+        <textarea id="ask-question" rows="3" placeholder="Who created a mailbox rule that forwards mail?"></textarea>
+      </label>
+      <pre id="ask-answer" class="ai-answer" hidden></pre>
+      <p id="ask-status" class="export-status"></p>
+      <div class="modal-actions">
+        <button id="ask-settings" class="btn">Settings</button>
+        <button id="ask-copy" class="btn" hidden>Copy answer</button>
+        <button id="ask-summarize" class="btn">Summarize</button>
+        <button id="ask-go" class="btn btn-primary">Ask</button>
+        <button id="ask-close" class="btn">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tenant: mailboxes, litigation hold, export, message trace -->
+  <section id="tenant" class="tenant" hidden>
+    <header class="toolbar">
+      <button id="tenant-back" class="btn" title="Back to the audit log">Audit log</button>
+      <div class="file-meta">
+        <span id="tenant-account" class="file-name">Not connected</span>
+        <span id="tenant-conn" class="file-stats"></span>
+      </div>
+      <div class="tenant-tabs">
+        <button id="tab-mailboxes" class="btn tab-btn active" type="button">Mailboxes</button>
+        <button id="tab-search" class="btn tab-btn" type="button">Search &amp; collect</button>
+        <button id="tab-matter" class="btn tab-btn" type="button">Matter</button>
+        <button id="tab-trace" class="btn tab-btn" type="button">Message trace</button>
+      </div>
+      <div class="toolbar-actions">
+        <button id="tenant-cancel" class="btn" type="button" hidden>Cancel</button>
+        <button id="tenant-settings" class="btn" type="button">Connection…</button>
+        <button id="tenant-disconnect" class="btn" type="button">Disconnect</button>
+      </div>
+    </header>
+    <p id="tenant-status" class="tenant-status"></p>
+    <p id="tenant-search-status" class="tenant-status" hidden></p>
+
+    <div id="view-mailboxes" class="tenant-view">
+      <div class="tenant-tools">
+        <input id="mbx-search" type="search" placeholder="Filter mailboxes…" autocomplete="off" spellcheck="false" />
+        <button id="mbx-refresh" class="btn" type="button" data-tenant-action>Refresh</button>
+        <button id="mbx-inactive" class="btn" type="button" data-tenant-action>Inactive mailboxes</button>
+        <button id="mbx-hold-on" class="btn" type="button" data-tenant-action>Litigation hold…</button>
+        <button id="mbx-hold-off" class="btn" type="button" data-tenant-action>Remove hold…</button>
+        <button id="mbx-ediscovery" class="btn" type="button" data-tenant-action>eDiscovery hold…</button>
+        <button id="mbx-release" class="btn" type="button" data-tenant-action>Release holds…</button>
+        <button id="mbx-eml" class="btn" type="button" data-tenant-action>Export EML + ZIP…</button>
+        <button id="mbx-pst" class="btn btn-primary" type="button" data-tenant-action>Export PST…</button>
+        <span id="mbx-count" class="result-count"></span>
+      </div>
+      <p class="hint tenant-hint">Litigation hold is the Exchange flag. eDiscovery hold is a Purview case. Export PST does not require either one. Release holds… removes a Purview hold and does not delete mail.</p>
+      <div class="table-scroll">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th class="col-check"><input id="mbx-all" type="checkbox" title="Select every mailbox matching the filter" /></th>
+              <th>Name</th>
+              <th>Email</th>
+              <th>Type</th>
+              <th>Enabled</th>
+              <th>Litigation hold</th>
+              <th>Duration</th>
+              <th>Since (UTC)</th>
+              <th>Owner</th>
+            </tr>
+          </thead>
+          <tbody id="mbx-body"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="view-search" class="tenant-view" hidden>
+      <div class="tenant-tools">
+        <select id="search-mode" title="How the query is built">
+          <option value="terms">Any of these terms</option>
+          <option value="termsKeyword">Any of these terms + keyword</option>
+          <option value="people">Correspondents + keyword</option>
+          <option value="kql">KQL query</option>
+        </select>
+        <select id="search-scope" title="Which mailboxes are searched">
+          <option value="allTenantMailboxes">Every mailbox in the tenant</option>
+          <option value="selected">Selected mailboxes only</option>
+        </select>
+        <button id="search-export" class="btn btn-primary" type="button" data-tenant-action>Submit search</button>
+        <button id="search-hold" class="btn" type="button" data-tenant-action>Preservation hold…</button>
+        <span id="search-scope-count" class="result-count"></span>
+        <span id="search-size" class="result-count" hidden></span>
+      </div>
+      <p class="hint tenant-hint">Submit search sends the query and starts the collection. The steps below stay on screen until that part is finished. Export and download builds the PST, if it is not ready yet, and saves it. A preservation hold ignores the dates.</p>
+      <section id="search-activity" class="search-activity" aria-live="polite">
+        <div class="activity-head">
+          <strong id="search-activity-title">No collection selected</strong>
+          <span id="search-activity-badge" class="activity-badge" data-state="wait">Idle</span>
+        </div>
+        <ol class="activity-steps">
+          <li id="step-query" data-state="wait"><span>Query</span><em>Write a query and choose Submit search</em></li>
+          <li id="step-collect" data-state="wait"><span>Collection</span><em>Waiting</em></li>
+          <li id="step-export" data-state="wait"><span>Export</span><em>Not started</em></li>
+          <li id="step-download" data-state="wait"><span>Download</span><em>Not started</em></li>
+        </ol>
+        <p id="search-activity-note" class="activity-note">Write a query, then choose Submit search.</p>
+      </section>
+      <div class="search-panes">
+        <div class="search-build">
+          <label class="ai-field" id="search-terms-wrap"><span id="search-terms-label">Search terms, one per line. Mail matching any of them is collected.</span>
+            <textarea id="search-terms" rows="5" placeholder="Jane Roe&#10;Dr. Roe&#10;Dr. Vance" spellcheck="false"></textarea>
+          </label>
+          <label class="ai-field" id="search-people-wrap" hidden>Names or addresses, one per line. Mail sent to or from any of them, plus the keyword.
+            <textarea id="search-people" rows="4" placeholder="Jane Roe&#10;ada@contoso.com" spellcheck="false"></textarea>
+          </label>
+          <label class="ai-field" id="search-keyword-wrap" hidden>Keyword that mail must also contain
+            <input id="search-keyword" type="text" maxlength="200" placeholder="Roe" spellcheck="false" />
+          </label>
+          <label class="ai-field" id="search-kql-wrap" hidden>KQL, passed to Purview unchanged
+            <textarea id="search-kql" rows="5" placeholder="participants:&quot;ada@contoso.com&quot; AND &quot;invoice&quot;" spellcheck="false"></textarea>
+          </label>
+          <div class="field-row">
+            <label class="ai-field">Received from
+              <input id="search-date-from" type="date" />
+            </label>
+            <label class="ai-field">Received to
+              <input id="search-date-to" type="date" />
+            </label>
+          </div>
+          <label class="check"><input id="search-email-only" type="checkbox" /> Email messages only</label>
+          <label class="ai-field">Case name
+            <input id="search-case" type="text" maxlength="200" placeholder="Blank gives a timestamped name" spellcheck="false" />
+          </label>
+          <p class="hint">Query sent to Purview</p>
+          <pre id="search-preview" class="setup-log"></pre>
+        </div>
+        <div class="search-resume">
+          <h3>Collections</h3>
+          <p class="hint">Pick a collection to read its steps. Export and download saves the PST. Download fetches a package that has already finished.</p>
+          <label class="ai-field">Collection
+            <select id="search-case-name" size="8"></select>
+          </label>
+          <div class="row-btns">
+            <button id="search-cases-refresh" class="btn" type="button">Refresh</button>
+            <button id="search-continue" class="btn" type="button" data-tenant-action>Export and download</button>
+            <button id="search-download" class="btn" type="button" data-tenant-action>Download finished PST</button>
+            <button id="search-delete" class="btn" type="button" data-tenant-action>Delete case</button>
+          </div>
+          <p id="search-result" class="export-status"></p>
+        </div>
+      </div>
+    </div>
+
+    <div id="view-matter" class="tenant-view" hidden>
+      <div class="tenant-tools">
+        <button id="matter-folder" class="btn" type="button" data-tenant-action>Output folder…</button>
+        <span id="matter-folder-path" class="result-count">No folder chosen</span>
+        <button id="matter-run" class="btn btn-primary" type="button" data-tenant-action>Run matter…</button>
+        <button id="matter-report" class="btn" type="button" data-tenant-action>Save report…</button>
+      </div>
+      <p class="hint tenant-hint">Runs the checked steps in order. Each step is its own Purview case and is left in the tenant. Load the mailbox list first.</p>
+      <div class="matter-panes">
+        <div class="matter-build">
+          <label class="ai-field">Matter name, used as the case-name prefix
+            <input id="matter-name" type="text" maxlength="120" placeholder="Matter name" spellcheck="false" />
+          </label>
+          <label class="ai-field">Reference for the report
+            <input id="matter-ref" type="text" maxlength="200" placeholder="Who asked, and when" />
+          </label>
+          <label class="ai-field">Mailboxes this matter is about, one address per line
+            <textarea id="matter-mailboxes" rows="2" placeholder="person@contoso.com" spellcheck="false"></textarea>
+          </label>
+          <div class="field-row">
+            <label class="ai-field">Collect from
+              <input id="matter-date-from" type="date" />
+            </label>
+            <label class="ai-field">Collect to
+              <input id="matter-date-to" type="date" />
+            </label>
+          </div>
+          <p id="matter-date-note" class="hint"></p>
+
+          <h3>Preservation</h3>
+          <label class="check"><input id="step-hold-mailbox" type="checkbox" checked /> Hold everything in those mailboxes</label>
+          <label class="check"><input id="step-hold-query" type="checkbox" checked /> Hold mail containing this keyword, across every loaded mailbox</label>
+          <label class="ai-field">
+            <input id="matter-hold-keyword" type="text" maxlength="200" placeholder="keyword" spellcheck="false" />
+          </label>
+          <p class="hint">Holds use mailbox sources, including shared and disabled mailboxes. A date range limits collection only.</p>
+
+          <h3>Collection</h3>
+          <label class="check"><input id="step-export-mailbox" type="checkbox" checked /> Export those mailboxes to PST</label>
+          <label class="check"><input id="step-export-terms" type="checkbox" checked /> Every mailbox, mail matching any of these terms</label>
+          <label class="ai-field">
+            <textarea id="matter-terms" rows="3" placeholder="Jane Roe&#10;Dr. Roe&#10;Dr. Vance" spellcheck="false"></textarea>
+          </label>
+          <label class="check"><input id="step-export-terms-keyword" type="checkbox" /> Every mailbox, mail mentioning any of those same terms that <b>also</b> contains this keyword</label>
+          <label class="ai-field">
+            <input id="matter-terms-keyword" type="text" maxlength="200" placeholder="Roe" spellcheck="false" />
+          </label>
+          <p class="hint">Terms match anywhere in the message. Use Correspondents + keyword on Search &amp; collect to match sender or recipient.</p>
+        </div>
+        <div class="matter-progress">
+          <h3>Plan</h3>
+          <p class="hint">Reviewed before anything runs. Each line is one Purview case.</p>
+          <ol id="matter-plan" class="matter-plan"></ol>
+          <p id="matter-status" class="export-status"></p>
+        </div>
+      </div>
+    </div>
+
+    <div id="view-trace" class="tenant-view" hidden>
+      <div class="trace-form">
+        <label class="field"><span>From</span><input id="trace-start" type="datetime-local" step="1" /></label>
+        <label class="field"><span>To</span><input id="trace-end" type="datetime-local" step="1" /></label>
+        <label class="field"><span>Sender</span><input id="trace-sender" type="text" placeholder="sender@contoso.com" spellcheck="false" /></label>
+        <label class="field"><span>Recipient</span><input id="trace-recipient" type="text" placeholder="recipient@contoso.com" spellcheck="false" /></label>
+        <label class="field"><span>Subject</span><input id="trace-subject" type="text" placeholder="contains…" spellcheck="false" /></label>
+        <label class="field"><span>Status</span>
+          <select id="trace-status">
+            <option value="">Any</option>
+            <option value="delivered">Delivered</option>
+            <option value="failed">Failed</option>
+            <option value="pending">Pending</option>
+            <option value="expanded">Expanded</option>
+            <option value="quarantined">Quarantined</option>
+            <option value="filteredasspam">Filtered as spam</option>
+            <option value="gettingstatus">Getting status</option>
+          </select>
+        </label>
+        <label class="field"><span>Message ID</span><input id="trace-message-id" type="text" spellcheck="false" /></label>
+        <div class="row-btns">
+          <button id="trace-search" class="btn btn-primary" type="button" data-tenant-action>Search</button>
+          <button id="trace-export" class="btn" type="button">Export CSV…</button>
+        </div>
+      </div>
+      <p class="hint tenant-hint">Message trace is the delivery log for the last 90 days, in blocks of 10. It records what Exchange did with a message. It does not contain the body. Click a row for the delivery events.</p>
+      <div class="trace-split">
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Received (UTC)</th>
+                <th>Status</th>
+                <th>Sender</th>
+                <th>Recipient</th>
+                <th>Subject</th>
+                <th>Size</th>
+                <th>From IP</th>
+                <th>To IP</th>
+              </tr>
+            </thead>
+            <tbody id="trace-body"></tbody>
+          </table>
+        </div>
+        <aside id="trace-detail" class="trace-detail" hidden>
+          <div class="detail-head">
+            <h2>Delivery events</h2>
+            <button id="trace-detail-close" class="btn btn-sm" type="button">✕</button>
+          </div>
+          <div id="trace-events" class="trace-events"></div>
+        </aside>
+      </div>
+    </div>
+  </section>
+
+  <div id="tenant-conn-modal" class="modal" hidden>
+    <div class="modal-card modal-wide">
+      <h2>Tenant connection</h2>
+      <p class="hint">Sign-in uses a device code. Set up this tenant to create the Rubix Forensics app registration, grant its permissions, and save a client secret. A client secret is what message trace and exporting other people's mailboxes require, because those permissions are application permissions.</p>
+      <label class="ai-field">Tenant id or domain
+        <input id="conn-tenant" type="text" placeholder="contoso.onmicrosoft.com" autocomplete="off" spellcheck="false" />
+      </label>
+      <label class="ai-field">Application (client) id
+        <input id="conn-client" type="text" placeholder="00000000-0000-0000-0000-000000000000" autocomplete="off" spellcheck="false" />
+      </label>
+      <div class="field-row">
+        <label class="radio"><input type="radio" name="conn-mode" value="device" checked /> Sign in as an admin</label>
+        <label class="radio"><input type="radio" name="conn-mode" value="secret" /> Client secret</label>
+      </div>
+      <label class="ai-field" id="conn-secret-wrap">Client secret
+        <input id="conn-secret" type="password" autocomplete="new-password" spellcheck="false" />
+      </label>
+      <label class="check" id="conn-clear-wrap" hidden><input id="conn-clear" type="checkbox" /> Remove the saved client secret</label>
+      <div id="device-code-box" class="device-code-box" hidden>
+        <p id="device-code-message"></p>
+        <p id="device-code" class="device-code"></p>
+        <p id="device-code-url" class="hint"></p>
+      </div>
+      <h3>Permissions to grant this app</h3>
+      <ul class="perm-list">
+        <li><strong>Sign-in:</strong> Microsoft Graph delegated User.Read, User.Read.All, GroupMember.Read.All, Mail.Read, eDiscovery.ReadWrite.All. Office 365 Exchange Online delegated Exchange.Manage and Exchange.AdminAPI.Manage. Downloading a PST also asks for Purview eDiscovery.Download.Read. The account needs Exchange admin to change litigation hold, and eDiscovery Manager to export a PST or place an eDiscovery hold.</li>
+        <li><strong>Client secret:</strong> application permissions Mail.Read, User.Read.All, GroupMember.Read.All, eDiscovery.ReadWrite.All, and ExchangeMessageTrace.Read.All. Exchange application permission Exchange.AdminAPI.ManageAsApp, plus the Exchange Administrator role on the app. Message trace also needs a service principal for app 8bd644d1-64a1-4d4b-ae52-2e0cbf64e373.</li>
+      </ul>
+      <p id="conn-status" class="export-status"></p>
+      <div class="modal-actions">
+        <button id="conn-setup" class="btn" type="button" data-tenant-action="1">Set up this tenant</button>
+        <button id="conn-cancel" class="btn" type="button">Close</button>
+        <button id="conn-go" class="btn btn-primary" type="button">Connect</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="setup-modal" class="modal" hidden>
+    <div class="modal-card modal-wide">
+      <h2>Set up this tenant</h2>
+      <p class="hint">A Global Administrator signs in once. Rubix Forensics creates an app registration named Rubix Forensics, turns on public-client sign-in, adds the Graph and Exchange permissions, grants admin consent, saves a client secret, and assigns Exchange Administrator to that app. The first device code is Microsoft Graph Command Line Tools, used only to create the registration. Two more codes sign this app in to Graph and Exchange. Remove from tenant deletes that app registration and secret. It does not release litigation holds or eDiscovery cases.</p>
+      <label class="ai-field">Tenant id or domain
+        <input id="setup-tenant" type="text" placeholder="contoso.onmicrosoft.com" autocomplete="off" spellcheck="false" />
+      </label>
+      <div id="setup-code-box" class="device-code-box" hidden>
+        <p id="setup-code-message"></p>
+        <p id="setup-code" class="device-code"></p>
+        <p id="setup-code-url" class="hint"></p>
+      </div>
+      <pre id="setup-log" class="setup-log"></pre>
+      <p id="setup-status" class="export-status"></p>
+      <div class="modal-actions">
+        <button id="setup-remove" class="btn" type="button" data-tenant-action="1">Remove from tenant</button>
+        <button id="setup-cancel" class="btn" type="button">Close</button>
+        <button id="setup-go" class="btn btn-primary" type="button" data-tenant-action="1">Set up</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="ediscovery-modal" class="modal" hidden>
+    <div class="modal-card modal-wide">
+      <h2>Purview eDiscovery hold</h2>
+      <p class="hint">This creates an eDiscovery case and places a hold on each selected person. The hold covers their mailbox and OneDrive. Teams chats in the mailbox are included. When the group option is on, each Microsoft 365 group and team they belong to is held at the group mailbox and SharePoint site, which also preserves other members' files and channel messages in those locations. Inactive, shared, room, and equipment mailboxes are held as the mailbox only. Paste a SharePoint URL to hold another site, including an inactive user's OneDrive if it still exists. The case stays in Purview. Use Release holds… when the matter is over. This does not change the Exchange litigation hold. The account needs eDiscovery Manager or eDiscovery Administrator. Listing teams needs GroupMember.Read.All.</p>
+      <p id="ediscovery-targets" class="hold-targets"></p>
+      <label class="ai-field">Matter name
+        <input id="ediscovery-name" type="text" maxlength="200" placeholder="Contoso v. Example" spellcheck="false" />
+      </label>
+      <label class="ai-field">Comment
+        <input id="ediscovery-comment" type="text" maxlength="900" placeholder="Why this hold was placed" />
+      </label>
+      <label class="check"><input id="ediscovery-groups" type="checkbox" checked /> Hold Teams and Microsoft 365 groups they belong to</label>
+      <label class="ai-field">Extra SharePoint sites, one URL per line
+        <textarea id="ediscovery-sites" rows="3" placeholder="https://contoso.sharepoint.com/sites/Finance" spellcheck="false"></textarea>
+      </label>
+      <p id="ediscovery-status" class="export-status"></p>
+      <div class="modal-actions">
+        <button id="ediscovery-cancel" class="btn" type="button">Cancel</button>
+        <button id="ediscovery-go" class="btn btn-primary" type="button">Place hold</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="release-modal" class="modal" hidden>
+    <div class="modal-card">
+      <h2>Release Purview holds</h2>
+      <p class="hint">This deletes the eDiscovery hold policies on a Rubix Forensics case. Mail stays in the mailboxes. The Exchange litigation-hold flag is not changed, and the app registration stays. Downloaded PST files on this computer stay. Wait until the current mailbox task finishes.</p>
+      <label class="ai-field">Case name
+        <input id="release-name" type="text" maxlength="200" placeholder="Rubix Forensics preservation …" spellcheck="false" />
+      </label>
+      <label class="check"><input id="release-all" type="checkbox" /> Every case named Rubix Forensics</label>
+      <label class="check"><input id="release-delete" type="checkbox" /> Also delete those cases from Purview</label>
+      <p id="release-status" class="export-status"></p>
+      <div class="modal-actions">
+        <button id="release-cancel" class="btn" type="button">Cancel</button>
+        <button id="release-go" class="btn btn-primary" type="button">Release holds</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="qhold-modal" class="modal" hidden>
+    <div class="modal-card modal-wide">
+      <h2>Query-based preservation hold</h2>
+      <p class="hint">This creates a Purview eDiscovery case with one hold policy whose query is the search below. Only mail matching that query is preserved, and it is preserved everywhere the policy reaches. Purview has no tenant-wide scope for a hold policy, so the mailboxes are listed explicitly: the hold covers the mailboxes loaded on the Mailboxes tab, or only the selected ones, up to 2000. Load the mailbox list first, and load inactive mailboxes too if they belong in the matter. The case stays in Purview. Release holds… removes it, and only finds cases whose name starts with "Rubix Forensics". This does not change the Exchange litigation hold, and it is separate from the custodian hold on the Mailboxes tab.</p>
+      <p class="hint">Hold query</p>
+      <pre id="qhold-query" class="setup-log"></pre>
+      <p id="qhold-targets" class="hint"></p>
+      <label class="ai-field">Matter name, used as the case name
+        <input id="qhold-name" type="text" maxlength="200" placeholder="Rubix Forensics preservation …" spellcheck="false" />
+      </label>
+      <label class="ai-field">Comment
+        <input id="qhold-comment" type="text" maxlength="900" placeholder="Why this hold was placed" />
+      </label>
+      <p id="qhold-status" class="export-status"></p>
+      <div class="modal-actions">
+        <button id="qhold-cancel" class="btn" type="button">Cancel</button>
+        <button id="qhold-go" class="btn btn-primary" type="button">Place hold</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="pst-modal" class="modal" hidden>
+    <div class="modal-card">
+      <h2>Export PST</h2>
+      <p class="hint">This creates a Purview eDiscovery case, collects the selected mailboxes, and downloads the PST files. It can take a long time. The case stays in Purview. The export runs when a mailbox is already on an eDiscovery hold and when it is not. It does not require an Exchange litigation hold.</p>
+      <p id="pst-targets" class="hold-targets"></p>
+      <label class="check"><input id="pst-hold" type="checkbox" /> Also place an eDiscovery hold</label>
+      <p class="hint">The hold is a separate Purview case and is left in the tenant. It covers the mailbox, and OneDrive for a person. Teams and group sites are not added from this export. If this tenant's license cannot place that hold, the PST export still runs. This does not change the Exchange litigation hold.</p>
+      <p id="pst-status" class="export-status"></p>
+      <div class="modal-actions">
+        <button id="pst-cancel" class="btn" type="button">Cancel</button>
+        <button id="pst-go" class="btn btn-primary" type="button">Export</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="hold-modal" class="modal" hidden>
+    <div class="modal-card">
+      <h2 id="hold-title">Litigation hold</h2>
+      <p id="hold-copy" class="hint"></p>
+      <p id="hold-targets" class="hold-targets"></p>
+      <label class="ai-field" id="hold-days-wrap">Duration in days
+        <input id="hold-days" type="number" min="1" max="36500" step="1" placeholder="Blank means unlimited" />
+      </label>
+      <label class="ai-field">Comment
+        <input id="hold-comment" type="text" maxlength="1024" placeholder="Why this hold was placed" />
+      </label>
+      <label class="ai-field" id="hold-owner-wrap">Hold owner
+        <input id="hold-owner" type="text" placeholder="owner@contoso.com" spellcheck="false" />
+      </label>
+      <p id="hold-status" class="export-status"></p>
+      <div class="modal-actions">
+        <button id="hold-cancel" class="btn" type="button">Cancel</button>
+        <button id="hold-go" class="btn btn-primary" type="button">Apply</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Loading overlay -->
+  <div id="loading" class="loading" hidden>
+    <div class="loading-card">
+      <p id="loading-msg">Parsing…</p>
+      <div class="bar"><div id="loading-bar"></div></div>
+    </div>
+  </div>
+
+  <div id="report-modal" class="modal" hidden>
+    <div class="modal-card">
+      <h2>Report a bug</h2>
+      <p class="hint">Describe what you were doing. Paths, addresses, and quoted text are removed before the note is sent. A screenshot is taken only if you check the box, and the log, mailbox list, and dialogs are hidden first.</p>
+      <label class="ai-field">What happened
+        <textarea id="report-text" rows="5" maxlength="8000"></textarea>
+      </label>
+      <label class="check"><input id="report-shot" type="checkbox" /> Include a screenshot of this window</label>
+      <p id="report-status" class="export-status"></p>
+      <div class="modal-actions">
+        <button id="report-cancel" class="btn" type="button">Cancel</button>
+        <button id="report-send" class="btn btn-primary" type="button" disabled>Send</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="update-modal" class="modal" hidden>
+    <div class="modal-card">
+      <h2>Updates</h2>
+      <p id="update-current" class="hint"></p>
+      <p id="update-status" class="export-status">Checking for updates…</p>
+      <div id="update-notes" class="update-notes" hidden></div>
+      <div id="update-progress" class="update-progress" hidden><div id="update-bar"></div></div>
+      <div class="modal-actions">
+        <button id="update-close" class="btn" type="button">Close</button>
+        <button id="update-action" class="btn btn-primary" type="button" hidden>Download update</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="drop-overlay" class="drop-overlay" hidden><span>Drop CSV to open</span></div>
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="search-activity.js"></script>
+  <script src="detections.js"></script>
+  <script src="app.js"></script>
+  <script src="tenant.js"></script>
+  <script src="telemetry-ui.js"></script>
+  <script src="updater.js"></script>
+</body>
+</html>
